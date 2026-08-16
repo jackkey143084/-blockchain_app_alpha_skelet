@@ -1,0 +1,60 @@
+# Production-like deployment for the blockchain platform.
+# Runs the AI Orchestrator and Core API as separate containers on a shared
+# network, with healthchecks and dependency-ordered startup.
+#
+# Usage:
+#   docker compose build
+#   docker compose up -d
+#   curl http://localhost:8080/health
+#   curl http://localhost:8080/v1/chain
+#   docker compose down
+
+services:
+  ai-orchestrator:
+    build:
+      context: .
+      dockerfile: ai-orchestrator/Dockerfile
+    image: blockchain-ai-orchestrator:0.1.0
+    container_name: blockchain-ai-orchestrator
+    environment:
+      AI_ORCHESTRATOR_PORT: "8081"
+      LLM_PROVIDER: "stub"
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - blockchain-net
+
+  core-api:
+    build:
+      context: .
+      dockerfile: core-api/Dockerfile
+    image: blockchain-core-api:0.1.0
+    container_name: blockchain-core-api
+    depends_on:
+      ai-orchestrator:
+        condition: service_healthy
+    environment:
+      CORE_API_PORT: "8080"
+      CORE_API_DIFFICULTY: "2"
+      CORE_API_MINING_REWARD: "50"
+      AI_ORCHESTRATOR_URL: "http://ai-orchestrator:8081"
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - blockchain-net
+
+networks:
+  blockchain-net:
+    driver: bridge

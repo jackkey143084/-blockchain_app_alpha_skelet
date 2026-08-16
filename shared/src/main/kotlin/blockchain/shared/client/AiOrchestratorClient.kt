@@ -1,6 +1,8 @@
 package blockchain.shared.client
 
 import blockchain.shared.model.ApiError
+import blockchain.shared.model.HealthResponse
+import blockchain.shared.model.HealthStatus
 import blockchain.shared.model.InsightRequest
 import blockchain.shared.model.InsightResponse
 import io.ktor.client.HttpClient
@@ -8,6 +10,7 @@ import io.ktor.client.call.body
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
+import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -44,6 +47,21 @@ class AiOrchestratorClient(
 ) : Closeable {
 
     private val logger = LoggerFactory.getLogger(AiOrchestratorClient::class.java)
+
+    /** The configured orchestrator base URL (for health probes / observability). */
+    val endpoint: String get() = baseUrl
+
+    /**
+     * Probes the orchestrator `/health` endpoint. Returns true only when it
+     * responds 2xx with status UP. Used by Core API's `/ready` readiness gate.
+     */
+    suspend fun probeHealth(): Boolean = try {
+        val resp: HealthResponse = httpClient.get("$baseUrl/health").body()
+        resp.status == HealthStatus.UP
+    } catch (e: Exception) {
+        logger.debug("Health probe to {} failed: {}", baseUrl, e.message)
+        false
+    }
 
     suspend fun analyse(insightRequest: InsightRequest): InsightResponse {
         logger.debug("POST {}/v1/insights (chain height={})", baseUrl, insightRequest.chain.size)
