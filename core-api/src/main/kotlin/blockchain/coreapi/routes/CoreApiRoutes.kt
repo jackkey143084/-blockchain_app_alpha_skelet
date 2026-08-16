@@ -8,6 +8,8 @@ import blockchain.shared.model.BalanceResponse
 import blockchain.shared.model.ChainValidationResult
 import blockchain.shared.model.CreateTransactionRequest
 import blockchain.shared.model.CreateTransactionResponse
+import blockchain.shared.model.HealthResponse
+import blockchain.shared.model.HealthStatus
 import blockchain.shared.model.InsightRequest
 import blockchain.shared.model.MineRequest
 import blockchain.shared.model.MineResponse
@@ -20,6 +22,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 
 private val logger = LoggerFactory.getLogger("blockchain.coreapi.routes")
@@ -31,6 +34,19 @@ private val logger = LoggerFactory.getLogger("blockchain.coreapi.routes")
  */
 fun Application.coreApiRoutes(blockchain: Blockchain, aiClient: AiOrchestratorClient) {
     routing {
+        // --- operational endpoints ---------------------------------------
+        get("/health") {
+            call.respond(HealthResponse(HealthStatus.UP, service = "core-api", version = HealthResponse.VERSION))
+        }
+        get("/ready") {
+            // Ready = the orchestrator dependency is reachable. Bounded so a slow
+            // downstream cannot stall the readiness probe indefinitely.
+            val up = withTimeoutOrNull(2_000) { aiClient.probeHealth() } ?: false
+            val status = if (up) HealthStatus.UP else HealthStatus.DOWN
+            val httpStatus = if (up) HttpStatusCode.OK else HttpStatusCode.ServiceUnavailable
+            call.respond(httpStatus, HealthResponse(status, service = "core-api", version = HealthResponse.VERSION, upstreamOk = up, detail = "ai-orchestrator"))
+        }
+
         route("/v1") {
             get("/chain") {
                 call.respond(blockchain.snapshot())

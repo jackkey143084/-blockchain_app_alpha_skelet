@@ -1,0 +1,112 @@
+name: build-and-deploy
+
+on:
+  push:
+    branches: [main, "feat/**", "deploy/**"]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/blockchain
+
+jobs:
+  # ---- CI: build + test on every push/PR -------------------------------------
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Build and test
+        run: ./gradlew clean build --no-daemon
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            **/build/test-results/test/*.xml
+            **/build/reports/tests/
+
+  # ---- CD: build & push container images on main and tags --------------------
+  build-images:
+    needs: build-test
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Derive image tags
+        id: meta
+        run: |
+          if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+          echo "latest=latest" >> "$GITHUB_OUTPUT"
+      - name: Build & push core-api
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: core-api/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-core-api:${{ steps.meta.outputs.tag }}
+            ${{ env.IMAGE_PREFIX }}-core-api:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Build & push ai-orchestrator
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ai-orchestrator/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-ai-orchestrator:${{ steps.meta.outputs.tag }}
+            ${{ env.IMAGE_PREFIX }}-ai-orchestrator:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ---- Deploy: smoke-test the freshly built images in compose ---------------
+  deploy-smoke:
+    needs: build-images
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Smoke test (up + health + insight flow)
+        run: |
+          TAG="${{ needs.build-images.outputs.tag }}"
+          sed -i "s#image: blockchain-core-api:0.1.0#image: ${{ env.IMAGE_PREFIX }}-core-api:${TAG}#" docker-compose.yml
+          sed -i "s#image: blockchain-ai-orchestrator:0.1.0#image: ${{ env.IMAGE_PREFIX }}-ai-orchestrator:${TAG}#" docker-compose.yml
+          docker compose up -d --wait
+          curl -fsS http://localhost:8080/health | grep UP
+          curl -fsS http://localhost:8080/v1/chain | grep chain
+          curl -fsS -X POST http://localhost:8080/v1/insights | grep insight
+          docker compose down
